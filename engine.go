@@ -29,8 +29,9 @@ func (keys keySelection) valid() bool {
 }
 
 type keySettings struct {
-	interval time.Duration
-	keys     keySelection
+	interval         time.Duration
+	keys             keySelection
+	followForeground bool
 }
 
 func parseKeySettings(milliseconds string, keys keySelection) (keySettings, error) {
@@ -85,11 +86,11 @@ func (session *keySession) Tick(now time.Time, foreground uintptr) (pressOutcome
 	if !session.Active() {
 		return noPress, 0
 	}
-	if session.target != foreground {
+	if !session.settings.followForeground && session.target != foreground {
 		session.Stop()
 		return focusLost, 0
 	}
-	if now.Before(session.next) {
+	if foreground == 0 || now.Before(session.next) {
 		return noPress, 0
 	}
 	index := bits.TrailingZeros16(uint16(session.remaining))

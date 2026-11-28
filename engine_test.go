@@ -103,3 +103,39 @@ func TestKeySessionStopsOnFocusLoss(t *testing.T) {
 		t.Fatalf("manual stop gave (%d, %d), active = %t", outcome, key, session.Active())
 	}
 }
+
+func TestKeySessionFollowsForeground(t *testing.T) {
+	var session keySession
+	start := time.Unix(100, 0)
+	settings := keySettings{
+		interval:         100 * time.Millisecond,
+		keys:             1 | 1<<2,
+		followForeground: true,
+	}
+	if !session.Start(start, 42, settings) {
+		t.Fatal("could not start a valid session")
+	}
+
+	for _, tick := range []struct {
+		elapsed    time.Duration
+		foreground uintptr
+		outcome    pressOutcome
+		key        functionKey
+	}{
+		{100 * time.Millisecond, 42, pressDue, 1},
+		{150 * time.Millisecond, 84, noPress, 0},
+		{250 * time.Millisecond, 0, noPress, 0},
+		{300 * time.Millisecond, 84, pressDue, 3},
+		{400 * time.Millisecond, 96, pressDue, 1},
+	} {
+		outcome, key := session.Tick(start.Add(tick.elapsed), tick.foreground)
+		if outcome != tick.outcome || key != tick.key || !session.Active() {
+			t.Fatalf("tick at %s in window %d = (%d, %d), active = %t, want (%d, %d) and active",
+				tick.elapsed, tick.foreground, outcome, key, session.Active(), tick.outcome, tick.key)
+		}
+	}
+	session.Stop()
+	if outcome, key := session.Tick(start.Add(time.Second), 96); outcome != noPress || key != 0 || session.Active() {
+		t.Fatalf("manual stop gave (%d, %d), active = %t", outcome, key, session.Active())
+	}
+}

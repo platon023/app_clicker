@@ -14,12 +14,13 @@ const (
 	appClass       = "AppClickerWindow"
 	windowStyle    = wsCaption | wsSystemMenu | wsMinimizeBox
 	clientWidth    = 474
-	clientHeight   = 328
+	clientHeight   = 362
 	toggleHotkey   = 1
 	stopHotkey     = 2
 	clickTimer     = 1
 	timerPeriodMS  = 10
 	intervalEditID = 101
+	allWindowsID   = 102
 	firstKeyID     = 110
 )
 
@@ -32,6 +33,7 @@ type clickerApp struct {
 	labelFont      uintptr
 	intervalEdit   uintptr
 	keys           [functionKeyCount]uintptr
+	allWindows     uintptr
 	statusLabel    uintptr
 	foregroundHook uintptr
 	foregroundProc uintptr
@@ -173,13 +175,15 @@ func (app *clickerApp) createControls() bool {
 		}
 	}
 	app.control("STATIC", "", ssEtchedHorz, 0, 0, app.bodyFont, 24, 197, 426, 2)
-	app.control("STATIC", "F10   Запуск и остановка", 0, 0, 0, app.labelFont, 24, 212, 213, 23)
-	app.control("STATIC", "F11   Остановка", 0, 0, 0, app.labelFont, 240, 212, 210, 23)
-	app.control("STATIC", "Перейдите в нужное окно и нажмите F10. При смене окна нажатия остановятся.",
-		0, 0, 0, app.bodyFont, 24, 239, 426, 39)
-	app.control("STATIC", "", ssEtchedHorz, 0, 0, app.bodyFont, 24, 281, 426, 2)
-	app.statusLabel = app.control("STATIC", "Готов к запуску.", 0, 0, 0, app.labelFont, 24, 296, 426, 28)
-	if app.intervalEdit == 0 || app.statusLabel == 0 {
+	app.allWindows = app.control("BUTTON", "Работать на всех окнах", wsTabStop|bsAutoCheckbox,
+		0, allWindowsID, app.bodyFont, 24, 207, 426, 24)
+	app.control("STATIC", "F10   Запуск и остановка", 0, 0, 0, app.labelFont, 24, 246, 213, 23)
+	app.control("STATIC", "F11   Остановка", 0, 0, 0, app.labelFont, 240, 246, 210, 23)
+	app.control("STATIC", "Перейдите в нужное окно и нажмите F10. С галочкой повтор продолжится в новом активном окне.",
+		0, 0, 0, app.bodyFont, 24, 273, 426, 39)
+	app.control("STATIC", "", ssEtchedHorz, 0, 0, app.bodyFont, 24, 315, 426, 2)
+	app.statusLabel = app.control("STATIC", "Готов к запуску.", 0, 0, 0, app.labelFont, 24, 330, 426, 28)
+	if app.intervalEdit == 0 || app.allWindows == 0 || app.statusLabel == 0 {
 		return false
 	}
 	sendMessage.Call(app.intervalEdit, emSetLimit, 24, 0)
@@ -249,21 +253,22 @@ func (app *clickerApp) toggle() {
 		setText(app.statusLabel, err.Error())
 		return
 	}
+	checked, _, _ := sendMessage.Call(app.allWindows, bmGetCheck, 0, 0)
+	settings.followForeground = checked == bstChecked
 
 	target := foregroundWindow()
-	var processID uint32
-	getWindowThreadProcessID.Call(target, uintptr(unsafe.Pointer(&processID)))
-	shell, _, _ := getShellWindow.Call()
-	if target == 0 || target == shell || uintptr(processID) == app.processID {
+	if !app.isTargetWindow(target) {
 		setText(app.statusLabel, "Перейдите в окно, где нужны нажатия.")
 		return
 	}
 
-	app.foregroundHook, _, _ = setWinEventHook.Call(eventSystemForeground, eventSystemForeground,
-		0, app.foregroundProc, 0, 0, winEventOutOfContext)
-	if app.foregroundHook == 0 {
-		setText(app.statusLabel, "Не удалось включить отслеживание активного окна.")
-		return
+	if !settings.followForeground {
+		app.foregroundHook, _, _ = setWinEventHook.Call(eventSystemForeground, eventSystemForeground,
+			0, app.foregroundProc, 0, 0, winEventOutOfContext)
+		if app.foregroundHook == 0 {
+			setText(app.statusLabel, "Не удалось включить отслеживание активного окна.")
+			return
+		}
 	}
 	if target != foregroundWindow() || !app.session.Start(time.Now(), target, settings) {
 		app.stop("Активное окно сменилось. Нажмите F10 снова.")
@@ -277,6 +282,19 @@ func (app *clickerApp) toggle() {
 	setText(app.statusLabel, "Нажатия выполняются. Остановка по F10 или F11.")
 }
 
+func (app *clickerApp) isTargetWindow(window uintptr) bool {
+	if window == 0 {
+		return false
+	}
+	shell, _, _ := getShellWindow.Call()
+	if window == shell {
+		return false
+	}
+	var processID uint32
+	threadID, _, _ := getWindowThreadProcessID.Call(window, uintptr(unsafe.Pointer(&processID)))
+	return threadID != 0 && uintptr(processID) != app.processID
+}
+
 func (app *clickerApp) foregroundChanged(hook uintptr, _ uint32, window uintptr, _, _ int32, _, _ uint32) uintptr {
 	if hook == app.foregroundHook && app.session.Active() && window != app.session.target {
 		app.stop("Активное окно сменилось. Нажатия остановлены.")
@@ -285,14 +303,26 @@ func (app *clickerApp) foregroundChanged(hook uintptr, _ uint32, window uintptr,
 }
 
 func (app *clickerApp) tick() {
+	if !app.session.Active() {
+		return
+	}
 	target := foregroundWindow()
+	followForeground := app.session.settings.followForeground
+	if followForeground && !app.isTargetWindow(target) {
+		target = 0
+	}
 	outcome, key := app.session.Tick(time.Now(), target)
 	switch outcome {
 	case focusLost:
 		app.stop("Активное окно сменилось. Нажатия остановлены.")
 	case pressDue:
-		if !app.session.Active() || foregroundWindow() != target {
-			app.stop("Активное окно сменилось. Нажатия остановлены.")
+		if foregroundWindow() != target {
+			if !followForeground {
+				app.stop("Активное окно сменилось. Нажатия остановлены.")
+			}
+			return
+		}
+		if !app.session.Active() {
 			return
 		}
 		if !injectKey(key) {
@@ -303,11 +333,11 @@ func (app *clickerApp) tick() {
 
 func (app *clickerApp) stop(status string) {
 	app.session.Stop()
+	killTimer.Call(app.window, clickTimer)
 	if app.foregroundHook != 0 {
 		hook := app.foregroundHook
 		app.foregroundHook = 0
 		unhookWinEvent.Call(hook)
-		killTimer.Call(app.window, clickTimer)
 	}
 	if status != "" {
 		app.enableSettings(1)
@@ -317,6 +347,7 @@ func (app *clickerApp) stop(status string) {
 
 func (app *clickerApp) enableSettings(enabled uintptr) {
 	enableWindow.Call(app.intervalEdit, enabled)
+	enableWindow.Call(app.allWindows, enabled)
 	for _, control := range app.keys {
 		enableWindow.Call(control, enabled)
 	}
